@@ -2,7 +2,7 @@ import type { Category, CategorySlug, Volume } from "@/types/catalog";
 
 export const SITE_NAME = "Aroma Seu";
 export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
-export const QUIZ_URL = process.env.NEXT_PUBLIC_QUIZ_URL ?? "https://quiz.aromaseu.com.br";
+export const QUIZ_URL = process.env.NEXT_PUBLIC_QUIZ_URL ?? "https://aroma-seu.vercel.app/";
 export const SITE_DESCRIPTION =
   "Aromatizadores artesanais Aroma Seu: difusor de varetas, home spray, água de lençóis e aromatizador para carro.";
 
