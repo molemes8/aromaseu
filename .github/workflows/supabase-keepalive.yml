@@ -1,0 +1,40 @@
+name: Supabase Keepalive
+
+on:
+  schedule:
+    # Executa a cada 3 dias às 12:00 UTC para evitar pausa por inatividade no plano gratuito
+    - cron: "0 12 */3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping /api/health
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+          HEALTHCHECK_SECRET: ${{ secrets.HEALTHCHECK_SECRET }}
+        run: |
+          if [ -z "$SITE_URL" ]; then
+            echo "::notice::Secret SITE_URL não configurada; pulando ping de keepalive."
+            exit 0
+          fi
+
+          BASE_URL="${SITE_URL%/}"
+          HEALTH_URL="${BASE_URL}/api/health"
+
+          if [ -n "$HEALTHCHECK_SECRET" ]; then
+            HTTP_CODE=$(curl --silent --show-error --fail --max-time 20 \
+              -o /dev/null -w "%{http_code}" \
+              -H "x-healthcheck-secret: ${HEALTHCHECK_SECRET}" \
+              "$HEALTH_URL")
+          else
+            HTTP_CODE=$(curl --silent --show-error --fail --max-time 20 \
+              -o /dev/null -w "%{http_code}" \
+              "$HEALTH_URL")
+          fi
+
+          echo "Keepalive concluído com HTTP ${HTTP_CODE}."

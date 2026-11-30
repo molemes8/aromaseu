@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+@theme {
+  --color-marfim: #f3eee5;
+  --color-marfim-claro: #faf7f1;
+  --color-papel: #f8f4ed;
+  --color-cafe: #2d241f;
+  --color-cafe-suave: #655a51;
+  --color-oliva: #687052;
+  --color-oliva-profundo: #4e563d;
+  --color-oliva-claro: #aeb49a;
+  --color-terracota: #a96f50;
+  --color-areia: #d8c9b5;
+}
+
+/* inline: utilitários referenciam direto as variáveis do next/font (sem auto-referência) */
+@theme inline {
+  --font-serif: var(--font-serif), Georgia, "Times New Roman", serif;
+  --font-sans: var(--font-sans), system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+html {
+  background: var(--color-marfim);
+  color: var(--color-cafe);
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-oliva-profundo);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  * { transition-duration: 0.01ms !important; }
+}
