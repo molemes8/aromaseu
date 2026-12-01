@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { validateCoupon } from "@/lib/coupons/validator";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { createSupabaseAdminClient, logSupabaseAdminError } from "@/lib/supabase/admin";
+import { isValidUUID } from "@/lib/validation/checkout";
 import type { ShippingItemInput } from "@/types/shipping";
 
 interface VariantPriceRow {
@@ -58,6 +59,12 @@ export async function POST(request: Request) {
       );
     }
     const id = rawItem.variantId.trim();
+    if (!isValidUUID(id)) {
+      return NextResponse.json(
+        { valid: false, message: "Itens da sacola inválidos." },
+        { status: 400 },
+      );
+    }
     aggregated.set(id, (aggregated.get(id) ?? 0) + rawItem.quantity);
   }
 
@@ -79,6 +86,7 @@ export async function POST(request: Request) {
     .eq("is_active", true);
 
   if (error) {
+    logSupabaseAdminError("/api/coupons/validate", error, "product_variants");
     return NextResponse.json(
       { valid: false, message: "Não foi possível consultar os itens da sacola." },
       { status: 500 },

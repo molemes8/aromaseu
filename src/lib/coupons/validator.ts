@@ -1,7 +1,7 @@
 import "server-only";
 
 import { formatBRL } from "@/lib/format";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { createSupabaseAdminClient, logSupabaseAdminError } from "@/lib/supabase/admin";
 import type { DiscountType } from "@/types/database";
 
 export type CouponValidationResult =
@@ -23,6 +23,7 @@ export type CouponValidationResult =
 export async function validateCoupon(
   rawCode: string,
   subtotalCents: number,
+  route = "/api/coupons/validate",
 ): Promise<CouponValidationResult> {
   const code = rawCode.trim().toUpperCase();
   if (!code || code.length > 64) {
@@ -49,6 +50,7 @@ export async function validateCoupon(
     .maybeSingle();
 
   if (error) {
+    logSupabaseAdminError(route, error, "coupons");
     return {
       valid: false,
       status: 500,

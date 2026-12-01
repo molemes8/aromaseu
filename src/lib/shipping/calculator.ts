@@ -1,6 +1,7 @@
 import "server-only";
 
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { createSupabaseAdminClient, logSupabaseAdminError } from "@/lib/supabase/admin";
+import { isValidUUID } from "@/lib/validation/checkout";
 import type { ShippingRuleRow, StoreSettingsRow } from "@/types/database";
 import type { ShippingItemInput, ShippingOption } from "@/types/shipping";
 
@@ -111,6 +112,9 @@ function aggregateItems(rawItems: ShippingItemInput[]): Map<string, number> | nu
       return null;
     }
     const id = item.variantId.trim();
+    if (!isValidUUID(id)) {
+      return null;
+    }
     aggregated.set(id, (aggregated.get(id) ?? 0) + item.quantity);
   }
 
@@ -347,7 +351,9 @@ async function fetchMelhorEnvioOptions(params: {
 export async function calculateShipping(input: {
   cep: string;
   items: ShippingItemInput[];
+  route?: string;
 }): Promise<ShippingCalculationResult> {
+  const routeName = input.route ?? "/api/shipping/quote";
   const cepDigits = normalizeCepDigits(input.cep);
   if (cepDigits.length !== 8) {
     return { ok: false, status: 400, message: "Informe um CEP válido com 8 dígitos." };
@@ -391,10 +397,29 @@ export async function calculateShipping(input: {
   ]);
 
   if (variantsResult.error) {
+    logSupabaseAdminError(routeName, variantsResult.error, "product_variants");
     return {
       ok: false,
       status: 500,
       message: "Não foi possível consultar os itens para calcular a entrega.",
+    };
+  }
+
+  if (settingsResult.error) {
+    logSupabaseAdminError(routeName, settingsResult.error, "store_settings");
+    return {
+      ok: false,
+      status: 500,
+      message: "Não foi possível consultar as configurações de entrega no momento.",
+    };
+  }
+
+  if (rulesResult.error) {
+    logSupabaseAdminError(routeName, rulesResult.error, "shipping_rules");
+    return {
+      ok: false,
+      status: 500,
+      message: "Não foi possível consultar as regras de entrega no momento.",
     };
   }
 

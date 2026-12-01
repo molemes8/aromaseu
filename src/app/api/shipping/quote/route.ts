@@ -25,6 +25,7 @@ export async function POST(request: Request) {
   const result = await calculateShipping({
     cep,
     items: items as ShippingItemInput[],
+    route: "/api/shipping/quote",
   });
 
   if (!result.ok) {

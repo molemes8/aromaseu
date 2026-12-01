@@ -9,8 +9,9 @@ export interface SupabaseAdminEnv {
 }
 
 function readTrimmed(value: string | undefined): string | null {
-  const trimmed = value?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : null;
+  if (!value) return null;
+  const trimmed = value.trim().replace(/^["']+|["']+$/g, "").trim();
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 function isValidHttpUrl(value: string): boolean {

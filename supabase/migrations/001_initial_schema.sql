@@ -646,6 +646,40 @@ alter table public.order_items enable row level security;
 alter table public.payment_webhook_events enable row level security;
 alter table public.admin_profiles enable row level security;
 
+-- Permissões explícitas de schema/tabelas para `service_role` (`sb_secret_...`), `authenticated` e `anon`
+grant usage on schema public to anon, authenticated, service_role;
+grant all privileges on all tables in schema public to service_role;
+grant all privileges on all sequences in schema public to service_role;
+
+grant select on
+  public.categories,
+  public.fragrances,
+  public.products,
+  public.product_variants,
+  public.product_images,
+  public.shipping_rules,
+  public.public_store_settings
+to anon;
+
+grant select, insert, update, delete on
+  public.categories,
+  public.fragrances,
+  public.products,
+  public.product_variants,
+  public.product_images,
+  public.coupons,
+  public.shipping_rules,
+  public.store_settings,
+  public.orders,
+  public.order_items
+to authenticated;
+
+grant select on
+  public.public_store_settings,
+  public.payment_webhook_events,
+  public.admin_profiles
+to authenticated;
+
 -- Defesa em profundidade: revoga privilégios de anon em tabelas estritamente privadas
 revoke all on public.coupons from anon;
 revoke all on public.store_settings from anon;

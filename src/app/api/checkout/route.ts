@@ -6,7 +6,7 @@ import {
   isMercadoPagoConfigured,
 } from "@/lib/payments/mercadopago";
 import { calculateShipping } from "@/lib/shipping/calculator";
-import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { createSupabaseAdminClient, logSupabaseAdminError } from "@/lib/supabase/admin";
 import {
   isValidUUID,
   validateCheckoutCustomerAndAddress,
@@ -104,6 +104,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: "Itens da sacola inválidos." }, { status: 400 });
     }
     const id = item.variantId.trim();
+    if (!isValidUUID(id)) {
+      return NextResponse.json({ message: "Itens da sacola inválidos." }, { status: 400 });
+    }
     aggregated.set(id, (aggregated.get(id) ?? 0) + item.quantity);
   }
 
@@ -124,11 +127,15 @@ export async function POST(request: Request) {
   }
 
   // 1. Idempotência: se o pedido já existe para essa idempotency_key, reutiliza sem duplicar
-  const { data: existingOrder } = await supabase
+  const { data: existingOrder, error: existingOrderError } = await supabase
     .from("orders")
     .select("order_number, access_token, status, payment_checkout_url")
     .eq("idempotency_key", idempotencyKey)
     .maybeSingle();
+
+  if (existingOrderError) {
+    logSupabaseAdminError("/api/checkout", existingOrderError, "orders");
+  }
 
   if (existingOrder) {
     const orderUrl = buildOrderUrl(existingOrder.order_number, existingOrder.access_token);
@@ -193,6 +200,7 @@ export async function POST(request: Request) {
     .in("id", variantIds);
 
   if (variantsError) {
+    logSupabaseAdminError("/api/checkout", variantsError, "product_variants");
     return NextResponse.json(
       { message: "Não foi possível validar o estoque dos produtos." },
       { status: 500 },
@@ -266,7 +274,7 @@ export async function POST(request: Request) {
   let discountCents = 0;
 
   if (typeof raw.couponCode === "string" && raw.couponCode.trim().length > 0) {
-    const couponResult = await validateCoupon(raw.couponCode, subtotalCents);
+    const couponResult = await validateCoupon(raw.couponCode, subtotalCents, "/api/checkout");
     if (!couponResult.valid) {
       return NextResponse.json(
         { message: couponResult.message },
@@ -283,6 +291,7 @@ export async function POST(request: Request) {
   const shippingCalc = await calculateShipping({
     cep: rawCep,
     items: resolvedItems.map((i) => ({ variantId: i.variantId, quantity: i.quantity })),
+    route: "/api/checkout",
   });
 
   if (!shippingCalc.ok) {
