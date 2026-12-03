@@ -475,6 +475,7 @@ export type Database = {
           payment_method: PaymentMethod | null;
           payment_provider: string;
           payment_external_id: string | null;
+          mp_order_id: string | null;
           payment_preference_id: string | null;
           payment_checkout_url: string | null;
           coupon_counted: boolean;
@@ -508,6 +509,7 @@ export type Database = {
           payment_method?: PaymentMethod | null;
           payment_provider?: string;
           payment_external_id?: string | null;
+          mp_order_id?: string | null;
           payment_preference_id?: string | null;
           payment_checkout_url?: string | null;
           coupon_counted?: boolean;
@@ -541,6 +543,7 @@ export type Database = {
           payment_method?: PaymentMethod | null;
           payment_provider?: string;
           payment_external_id?: string | null;
+          mp_order_id?: string | null;
           payment_preference_id?: string | null;
           payment_checkout_url?: string | null;
           coupon_counted?: boolean;

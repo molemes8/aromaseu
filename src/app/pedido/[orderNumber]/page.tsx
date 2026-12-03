@@ -78,10 +78,57 @@ function UnauthorizedOrderState() {
   );
 }
 
+type PaymentReturnIntent = "success" | "failure" | "pending" | null;
+
+function resolvePaymentReturnIntent(
+  rawSearch: Record<string, string | string[] | undefined>,
+): PaymentReturnIntent {
+  const pagamento = first(rawSearch.pagamento)?.trim().toLowerCase() ?? null;
+  const retorno = first(rawSearch.retorno)?.trim().toLowerCase() ?? null;
+  const mpStatus =
+    (first(rawSearch.status) ?? first(rawSearch.collection_status))?.trim().toLowerCase() ?? null;
+  const mpOrderId = first(rawSearch.order_id)?.trim() ?? null;
+
+  if (
+    pagamento === "sucesso" ||
+    retorno === "aprovado" ||
+    mpStatus === "processed" ||
+    mpStatus === "approved"
+  ) {
+    return "success";
+  }
+
+  if (
+    pagamento === "falha" ||
+    retorno === "falha" ||
+    mpStatus === "failed" ||
+    mpStatus === "canceled" ||
+    mpStatus === "cancelled" ||
+    mpStatus === "rejected"
+  ) {
+    return "failure";
+  }
+
+  if (
+    pagamento === "pendente" ||
+    retorno === "pendente" ||
+    mpStatus === "pending" ||
+    mpStatus === "in_process" ||
+    mpStatus === "processing" ||
+    mpStatus === "action_required" ||
+    mpStatus === "created" ||
+    Boolean(mpOrderId)
+  ) {
+    return "pending";
+  }
+
+  return null;
+}
+
 export default async function PedidoPage({ params, searchParams }: Props) {
   const [{ orderNumber }, rawSearch] = await Promise.all([params, searchParams]);
   const token = first(rawSearch.token)?.trim() ?? "";
-  const retorno = first(rawSearch.retorno)?.trim().toLowerCase() ?? null;
+  const returnIntent = resolvePaymentReturnIntent(rawSearch);
 
   const cleanOrderNumber = orderNumber.trim();
   if (!cleanOrderNumber || cleanOrderNumber.length > 40 || !isValidUUID(token)) {
@@ -123,29 +170,49 @@ export default async function PedidoPage({ params, searchParams }: Props) {
 
   return (
     <div className="mx-auto max-w-4xl px-5 py-10 md:px-8 md:py-14">
-      <ClearCartOnReturn orderNumber={order.order_number} shouldClear={Boolean(retorno)} />
+      <ClearCartOnReturn orderNumber={order.order_number} shouldClear={Boolean(returnIntent)} />
 
       <PageHeading eyebrow="Acompanhamento" title={`Pedido ${order.order_number}`}>
         <p>Realizado em {formatDateBR(order.created_at)}.</p>
       </PageHeading>
 
-      {retorno === "falha" && order.payment_status !== "approved" && (
+      {returnIntent === "failure" && order.payment_status !== "approved" && (
         <aside
           role="status"
           className="mb-8 border border-terracota/60 bg-papel px-5 py-4 text-sm text-cafe"
         >
-          O pagamento não foi concluído. Se desejar, você pode tentar novamente usando o botão
-          abaixo.
+          {canResumePayment
+            ? "O pagamento não foi concluído. Se desejar, você pode tentar novamente usando o botão abaixo."
+            : "O pagamento não foi concluído ou expirou. Para comprar novamente, monte um novo pedido na loja."}
         </aside>
       )}
 
-      {retorno === "aprovado" && order.payment_status === "pending" && (
+      {returnIntent === "success" && order.payment_status === "pending" && (
         <aside
           role="status"
           className="mb-8 border border-areia bg-papel px-5 py-4 text-sm text-cafe"
         >
           Recebemos seu retorno do ambiente de pagamento e estamos aguardando a confirmação final.
           Esta página será atualizada automaticamente em instantes.
+        </aside>
+      )}
+
+      {returnIntent === "success" && order.payment_status === "approved" && (
+        <aside
+          role="status"
+          className="mb-8 border border-oliva-profundo/50 bg-papel px-5 py-4 text-sm text-cafe"
+        >
+          Pagamento confirmado com sucesso! Obrigado pela sua compra na Aroma Seu.
+        </aside>
+      )}
+
+      {returnIntent === "pending" && order.payment_status === "pending" && (
+        <aside
+          role="status"
+          className="mb-8 border border-areia bg-papel px-5 py-4 text-sm text-cafe"
+        >
+          Seu pagamento está aguardando confirmação. Assim que o Mercado Pago confirmar, esta página
+          será atualizada automaticamente.
         </aside>
       )}
 

@@ -278,10 +278,16 @@ export default async function AdminOrderDetailPage({ params }: PageProps) {
                 </div>
                 <div>
                   <span className="block uppercase tracking-wider text-[10px]">
-                    ID externo do pagamento
+                    ID Mercado Pago (Order / Pagamento)
                   </span>
                   <span className="font-mono text-cafe">
-                    {order.payment_external_id ?? "Aguardando retorno do gateway"}
+                    {order.mp_order_id &&
+                    order.payment_external_id &&
+                    order.mp_order_id !== order.payment_external_id
+                      ? `${order.mp_order_id} (${order.payment_external_id})`
+                      : (order.mp_order_id ??
+                        order.payment_external_id ??
+                        "Aguardando retorno do gateway")}
                   </span>
                 </div>
               </div>

@@ -1,7 +1,29 @@
 import type { Category, CategorySlug, Volume } from "@/types/catalog";
 
+const PRODUCTION_SITE_FALLBACK = "https://aromaseu.vercel.app";
+const DEV_SITE_FALLBACK = "http://localhost:3000";
+
+export function resolvePublicSiteUrl(
+  rawUrl: string | undefined = process.env.NEXT_PUBLIC_SITE_URL,
+  nodeEnv: string | undefined = process.env.NODE_ENV,
+): string {
+  const isProd = nodeEnv === "production";
+  const cleaned = rawUrl?.trim().replace(/\/+$/, "") ?? "";
+
+  if (cleaned) {
+    const isLocalhost = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(
+      cleaned,
+    );
+    if (!(isProd && isLocalhost)) {
+      return cleaned;
+    }
+  }
+
+  return isProd ? PRODUCTION_SITE_FALLBACK : DEV_SITE_FALLBACK;
+}
+
 export const SITE_NAME = "Aroma Seu";
-export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000";
+export const SITE_URL = resolvePublicSiteUrl();
 export const QUIZ_URL = process.env.NEXT_PUBLIC_QUIZ_URL ?? "https://aroma-seu.vercel.app/";
 export const SITE_DESCRIPTION =
   "Aromatizadores artesanais Aroma Seu: difusor de varetas, home spray, água de lençóis e aromatizador para carro.";

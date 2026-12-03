@@ -1,39 +1,51 @@
 import "server-only";
 
-import { SITE_URL } from "@/lib/constants";
+import {
+  buildMercadoPagoOrderItems,
+  buildMercadoPagoOrderPayload,
+  deriveOrderIdempotencyKey,
+  extractOrderPaymentMetadata,
+  formatCentsDecimal,
+  mapMercadoPagoOrderStatus,
+  parseDecimalToCents,
+  resolveMercadoPagoSiteUrl,
+  sanitizeMercadoPagoErrors,
+  verifyMercadoPagoWebhookSignature,
+  type MappedMercadoPagoOrderState,
+  type MappedOrderCategory,
+  type MercadoPagoApiErrorItem,
+  type MercadoPagoCreatedOrder,
+  type MercadoPagoCreateOrderPayload,
+  type MercadoPagoLineInput,
+  type MercadoPagoOrderDetails,
+  type MercadoPagoOrderItem,
+  type MercadoPagoOrderPaymentTransaction,
+} from "./mercadopago-orders";
+
+export {
+  buildMercadoPagoOrderItems,
+  buildMercadoPagoOrderPayload,
+  deriveOrderIdempotencyKey,
+  extractOrderPaymentMetadata,
+  formatCentsDecimal,
+  mapMercadoPagoOrderStatus,
+  parseDecimalToCents,
+  resolveMercadoPagoSiteUrl,
+  sanitizeMercadoPagoErrors,
+  verifyMercadoPagoWebhookSignature,
+  type MappedMercadoPagoOrderState,
+  type MappedOrderCategory,
+  type MercadoPagoApiErrorItem,
+  type MercadoPagoCreatedOrder,
+  type MercadoPagoCreateOrderPayload,
+  type MercadoPagoLineInput,
+  type MercadoPagoOrderDetails,
+  type MercadoPagoOrderItem,
+  type MercadoPagoOrderPaymentTransaction,
+};
 
 const MP_API_BASE = "https://api.mercadopago.com";
 const MP_TIMEOUT_MS = 10000;
-
-export interface MercadoPagoLineInput {
-  id: string;
-  title: string;
-  quantity: number;
-  unitPriceCents: number;
-}
-
-interface MercadoPagoPreferenceItem {
-  id: string;
-  title: string;
-  quantity: number;
-  currency_id: "BRL";
-  unit_price: number;
-}
-
-export interface MercadoPagoPreferenceResponse {
-  preferenceId: string;
-  checkoutUrl: string;
-}
-
-export interface MercadoPagoPaymentDetails {
-  id: string;
-  status: string;
-  statusDetail: string | null;
-  externalReference: string | null;
-  transactionAmount: number;
-  paymentTypeId: string | null;
-  paymentMethodId: string | null;
-}
 
 export function getMercadoPagoAccessToken(): string | null {
   const token = process.env.MERCADO_PAGO_ACCESS_TOKEN?.trim();
@@ -49,333 +61,190 @@ export function getMercadoPagoWebhookSecret(): string | null {
   return secret && secret.length > 0 ? secret : null;
 }
 
-/**
- * Monta os itens enviados ao Mercado Pago garantindo que a soma exata em centavos
- * corresponda ao `totalCents` do pedido sem centavo perdido por arredondamento.
- */
-export function buildMercadoPagoItems(params: {
-  orderNumber: string;
-  items: MercadoPagoLineInput[];
-  subtotalCents: number;
-  discountCents: number;
-  couponCode: string | null;
-  shippingCents: number;
-  shippingMethodName: string;
-  totalCents: number;
-}): MercadoPagoPreferenceItem[] {
-  const {
-    orderNumber,
-    items,
-    subtotalCents,
-    discountCents,
-    couponCode,
-    shippingCents,
-    shippingMethodName,
-    totalCents,
-  } = params;
-
-  const mpItems: MercadoPagoPreferenceItem[] = [];
-  const netProductsCents = subtotalCents - discountCents;
-
-  if (discountCents === 0) {
-    for (const item of items) {
-      mpItems.push({
-        id: item.id,
-        title: item.title.slice(0, 250),
-        quantity: item.quantity,
-        currency_id: "BRL",
-        unit_price: Number((item.unitPriceCents / 100).toFixed(2)),
-      });
-    }
-    if (shippingCents > 0) {
-      mpItems.push({
-        id: "shipping",
-        title: `Entrega: ${shippingMethodName}`.slice(0, 250),
-        quantity: 1,
-        currency_id: "BRL",
-        unit_price: Number((shippingCents / 100).toFixed(2)),
-      });
-    }
-  } else if (netProductsCents > 0) {
-    // Rateia o desconto proporcionalmente por linha (quantity: 1 por linha evita perda de centavos)
-    let remainingDiscount = discountCents;
-    const adjustedLines: Array<{ id: string; title: string; netCents: number }> = [];
-
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      const lineTotal = item.unitPriceCents * item.quantity;
-      const isLast = i === items.length - 1;
-      const share = isLast
-        ? remainingDiscount
-        : Math.min(remainingDiscount, Math.round((lineTotal * discountCents) / subtotalCents));
-      remainingDiscount -= share;
-
-      const label =
-        item.quantity > 1 ? `${item.quantity}x ${item.title}` : item.title;
-      adjustedLines.push({
-        id: item.id,
-        title: couponCode ? `${label} (cupom ${couponCode})` : label,
-        netCents: lineTotal - share,
-      });
-    }
-
-    const allPositive = adjustedLines.every((l) => l.netCents > 0);
-    if (allPositive) {
-      for (const line of adjustedLines) {
-        mpItems.push({
-          id: line.id,
-          title: line.title.slice(0, 250),
-          quantity: 1,
-          currency_id: "BRL",
-          unit_price: Number((line.netCents / 100).toFixed(2)),
-        });
-      }
-    } else {
-      // Fallback consolidado quando o desconto zera algum item individual
-      const summary = items.map((i) => `${i.quantity}x ${i.title}`).join(", ");
-      const title = couponCode
-        ? `Pedido ${orderNumber} — ${summary} (cupom ${couponCode})`
-        : `Pedido ${orderNumber} — ${summary}`;
-      mpItems.push({
-        id: orderNumber,
-        title: title.slice(0, 250),
-        quantity: 1,
-        currency_id: "BRL",
-        unit_price: Number((netProductsCents / 100).toFixed(2)),
-      });
-    }
-
-    if (shippingCents > 0) {
-      mpItems.push({
-        id: "shipping",
-        title: `Entrega: ${shippingMethodName}`.slice(0, 250),
-        quantity: 1,
-        currency_id: "BRL",
-        unit_price: Number((shippingCents / 100).toFixed(2)),
-      });
-    }
-  } else {
-    // 100% de desconto nos produtos, restando apenas o frete
-    const title = couponCode
-      ? `Pedido ${orderNumber} (cupom ${couponCode}) + Entrega: ${shippingMethodName}`
-      : `Pedido ${orderNumber} + Entrega: ${shippingMethodName}`;
-    mpItems.push({
-      id: orderNumber,
-      title: title.slice(0, 250),
-      quantity: 1,
-      currency_id: "BRL",
-      unit_price: Number((totalCents / 100).toFixed(2)),
-    });
-  }
-
-  const computedCents = mpItems.reduce(
-    (sum, item) => sum + Math.round(item.unit_price * 100) * item.quantity,
-    0,
-  );
-  if (computedCents !== totalCents) {
-    throw new Error(
-      `Divergência de centavos ao montar preferência (${computedCents} !== ${totalCents}).`,
-    );
-  }
-
-  return mpItems;
+interface RawMercadoPagoPaymentNode {
+  id?: string | number;
+  status?: string;
+  status_detail?: string;
+  amount?: string | number;
+  paid_amount?: string | number;
+  payment_method?: {
+    id?: string;
+    type?: string;
+  };
 }
 
-export async function createMercadoPagoPreference(params: {
+interface RawMercadoPagoOrderResponse {
+  id?: string | number;
+  status?: string;
+  status_detail?: string;
+  external_reference?: string;
+  total_amount?: string | number;
+  total_paid_amount?: string | number;
+  checkout_url?: string;
+  type_response?: {
+    checkout_url?: string;
+  };
+  transactions?: {
+    payments?: RawMercadoPagoPaymentNode[];
+  };
+  errors?: unknown[];
+  cause?: unknown[];
+  error?: string;
+  message?: string;
+}
+
+/**
+ * Cria uma Order (Checkout Pro) na API oficial `POST https://api.mercadopago.com/v1/orders`.
+ */
+export async function createMercadoPagoOrder(params: {
   orderId: string;
   orderNumber: string;
-  accessToken: string;
-  idempotencyKey: string;
-  customerName: string;
+  orderAccessToken: string;
   customerEmail: string;
-  customerCpf: string;
-  items: MercadoPagoPreferenceItem[];
-}): Promise<MercadoPagoPreferenceResponse> {
+  totalCents: number;
+  items: MercadoPagoOrderItem[];
+}): Promise<MercadoPagoCreatedOrder> {
   const mpAccessToken = getMercadoPagoAccessToken();
   if (!mpAccessToken) {
     throw new Error("MERCADO_PAGO_ACCESS_TOKEN não configurado.");
   }
 
-  const baseUrl = SITE_URL.replace(/\/+$/, "");
-  const isHttps = baseUrl.startsWith("https://");
-  const orderBasePath = `${baseUrl}/pedido/${encodeURIComponent(params.orderNumber)}?token=${encodeURIComponent(params.accessToken)}`;
-
-  const nameParts = params.customerName.trim().split(/\s+/);
-  const firstName = nameParts[0] ?? params.customerName;
-  const lastName = nameParts.slice(1).join(" ") || firstName;
-
-  const payload: Record<string, unknown> = {
-    external_reference: params.orderId,
-    statement_descriptor: "AROMA SEU",
+  const idempotencyHeader = await deriveOrderIdempotencyKey(params.orderId);
+  const payload = buildMercadoPagoOrderPayload({
+    externalReference: params.orderId,
+    orderNumber: params.orderNumber,
+    orderAccessToken: params.orderAccessToken,
+    payerEmail: params.customerEmail,
+    totalCents: params.totalCents,
     items: params.items,
-    payer: {
-      name: firstName,
-      surname: lastName,
-      email: params.customerEmail,
-      identification: {
-        type: "CPF",
-        number: params.customerCpf,
-      },
-    },
-    back_urls: {
-      success: `${orderBasePath}&retorno=aprovado`,
-      pending: `${orderBasePath}&retorno=pendente`,
-      failure: `${orderBasePath}&retorno=falha`,
-    },
-    ...(isHttps
-      ? {
-          auto_return: "approved",
-          notification_url: `${baseUrl}/api/webhooks/mercadopago`,
-        }
-      : {}),
-  };
+  });
 
-  const response = await fetch(`${MP_API_BASE}/checkout/preferences`, {
+  const response = await fetch(`${MP_API_BASE}/v1/orders`, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${mpAccessToken}`,
+      Accept: "application/json",
       "Content-Type": "application/json",
-      "X-Idempotency-Key": params.idempotencyKey,
+      Authorization: `Bearer ${mpAccessToken}`,
+      "X-Idempotency-Key": idempotencyHeader,
     },
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(MP_TIMEOUT_MS),
     cache: "no-store",
   });
 
-  const data = (await response.json().catch(() => null)) as {
-    id?: string;
-    init_point?: string;
-    sandbox_init_point?: string;
-    message?: string;
-  } | null;
+  const data = (await response.json().catch(() => null)) as RawMercadoPagoOrderResponse | null;
+  const createdId = data?.id !== undefined && data?.id !== null ? String(data.id).trim() : "";
+  const checkoutUrl = (data?.checkout_url ?? data?.type_response?.checkout_url ?? "").trim();
 
-  if (!response.ok || !data?.id || !data?.init_point) {
-    throw new Error(
-      `Mercado Pago retornou erro (${response.status}): ${data?.message ?? "falha ao criar preferência"}`,
-    );
+  if (!response.ok || !createdId || !checkoutUrl) {
+    const errors = sanitizeMercadoPagoErrors(data);
+    console.error("[mercadopago/orders] Erro ao criar Order no Mercado Pago:", {
+      operation: "POST /v1/orders",
+      orderNumber: params.orderNumber,
+      status: response.status,
+      errors,
+    });
+    const firstMsg = errors[0]?.message ?? "falha ao criar order de pagamento";
+    throw new Error(`Mercado Pago retornou erro (${response.status}): ${firstMsg}`);
   }
 
   return {
-    preferenceId: data.id,
-    checkoutUrl: data.init_point,
+    orderId: createdId,
+    checkoutUrl,
+    status: typeof data?.status === "string" ? data.status : null,
   };
 }
 
-export async function getMercadoPagoPayment(
-  paymentId: string,
-): Promise<MercadoPagoPaymentDetails | null> {
+/**
+ * Consulta o estado autoritativo de uma Order em `GET https://api.mercadopago.com/v1/orders/{id}`.
+ */
+export async function getMercadoPagoOrder(
+  mpOrderId: string,
+): Promise<MercadoPagoOrderDetails | null> {
   const mpAccessToken = getMercadoPagoAccessToken();
   if (!mpAccessToken) {
     throw new Error("MERCADO_PAGO_ACCESS_TOKEN não configurado.");
   }
 
-  const response = await fetch(
-    `${MP_API_BASE}/v1/payments/${encodeURIComponent(paymentId)}`,
-    {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${mpAccessToken}`,
-        Accept: "application/json",
-      },
-      signal: AbortSignal.timeout(MP_TIMEOUT_MS),
-      cache: "no-store",
+  const cleanId = mpOrderId.trim();
+  if (!cleanId) {
+    return null;
+  }
+
+  const response = await fetch(`${MP_API_BASE}/v1/orders/${encodeURIComponent(cleanId)}`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${mpAccessToken}`,
+      Accept: "application/json",
     },
-  );
+    signal: AbortSignal.timeout(MP_TIMEOUT_MS),
+    cache: "no-store",
+  });
 
   if (response.status === 404) {
     return null;
   }
 
-  const data = (await response.json().catch(() => null)) as {
-    id?: number | string;
-    status?: string;
-    status_detail?: string;
-    external_reference?: string;
-    transaction_amount?: number;
-    payment_type_id?: string;
-    payment_method_id?: string;
-  } | null;
+  const data = (await response.json().catch(() => null)) as RawMercadoPagoOrderResponse | null;
 
-  if (!response.ok || !data || data.id === undefined || typeof data.status !== "string") {
-    throw new Error(`Erro ao consultar pagamento ${paymentId} no Mercado Pago (${response.status}).`);
+  if (
+    !response.ok ||
+    !data ||
+    data.id === undefined ||
+    data.id === null ||
+    typeof data.status !== "string" ||
+    data.total_amount === undefined ||
+    data.total_amount === null
+  ) {
+    const errors = sanitizeMercadoPagoErrors(data);
+    console.error("[mercadopago/orders] Erro ao consultar Order no Mercado Pago:", {
+      operation: "GET /v1/orders/{id}",
+      mpOrderId: cleanId,
+      status: response.status,
+      errors,
+    });
+    throw new Error(`Erro ao consultar Order ${cleanId} no Mercado Pago (${response.status}).`);
   }
+
+  const rawPayments = Array.isArray(data.transactions?.payments)
+    ? data.transactions.payments
+    : [];
+
+  const payments: MercadoPagoOrderPaymentTransaction[] = rawPayments
+    .filter((p): p is RawMercadoPagoPaymentNode => Boolean(p && typeof p === "object"))
+    .map((p) => ({
+      id: p.id !== undefined && p.id !== null ? String(p.id) : "",
+      status: typeof p.status === "string" ? p.status : null,
+      statusDetail: typeof p.status_detail === "string" ? p.status_detail : null,
+      amount: p.amount !== undefined && p.amount !== null ? String(p.amount) : null,
+      paidAmount:
+        p.paid_amount !== undefined && p.paid_amount !== null ? String(p.paid_amount) : null,
+      paymentMethodId:
+        typeof p.payment_method?.id === "string" ? p.payment_method.id : null,
+      paymentMethodType:
+        typeof p.payment_method?.type === "string" ? p.payment_method.type : null,
+    }));
+
+  const normalizedTotalAmount = formatCentsDecimal(parseDecimalToCents(data.total_amount));
+  const normalizedPaidAmount =
+    data.total_paid_amount !== undefined && data.total_paid_amount !== null
+      ? formatCentsDecimal(parseDecimalToCents(data.total_paid_amount))
+      : null;
 
   return {
-    id: String(data.id),
-    status: data.status,
-    statusDetail: data.status_detail ?? null,
-    externalReference: data.external_reference ?? null,
-    transactionAmount: Number(data.transaction_amount ?? 0),
-    paymentTypeId: data.payment_type_id ?? null,
-    paymentMethodId: data.payment_method_id ?? null,
+    id: String(data.id).trim(),
+    status: data.status.trim(),
+    statusDetail: typeof data.status_detail === "string" ? data.status_detail.trim() : null,
+    externalReference:
+      typeof data.external_reference === "string" ? data.external_reference.trim() : null,
+    totalAmount: normalizedTotalAmount,
+    totalPaidAmount: normalizedPaidAmount,
+    checkoutUrl:
+      typeof data.checkout_url === "string"
+        ? data.checkout_url.trim()
+        : typeof data.type_response?.checkout_url === "string"
+          ? data.type_response.checkout_url.trim()
+          : null,
+    payments,
   };
-}
-
-function timingSafeEqualHex(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return diff === 0;
-}
-
-/**
- * Valida a assinatura HMAC-SHA256 do header `x-signature` do Mercado Pago usando Web Crypto API.
- * Template oficial: `id:${dataId};request-id:${xRequestId};ts:${ts};`
- */
-export async function verifyMercadoPagoWebhookSignature(params: {
-  xSignature: string | null;
-  xRequestId: string | null;
-  dataId: string | null;
-  secret: string;
-}): Promise<boolean> {
-  const { xSignature, xRequestId, dataId, secret } = params;
-  if (!xSignature || !secret) return false;
-
-  let ts: string | null = null;
-  let v1: string | null = null;
-
-  for (const part of xSignature.split(",")) {
-    const eqIndex = part.indexOf("=");
-    if (eqIndex <= 0) continue;
-    const key = part.slice(0, eqIndex).trim();
-    const val = part.slice(eqIndex + 1).trim();
-    if (key === "ts") ts = val;
-    if (key === "v1") v1 = val;
-  }
-
-  if (!ts || !v1 || !/^[a-f0-9]{64}$/i.test(v1)) {
-    return false;
-  }
-
-  let manifest = "";
-  if (dataId) {
-    manifest += `id:${dataId.toLowerCase()};`;
-  }
-  if (xRequestId) {
-    manifest += `request-id:${xRequestId};`;
-  }
-  manifest += `ts:${ts};`;
-
-  const encoder = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-
-  const signatureBuffer = await crypto.subtle.sign(
-    "HMAC",
-    cryptoKey,
-    encoder.encode(manifest),
-  );
-
-  const computedHex = Array.from(new Uint8Array(signatureBuffer))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-
-  return timingSafeEqualHex(computedHex, v1.toLowerCase());
 }

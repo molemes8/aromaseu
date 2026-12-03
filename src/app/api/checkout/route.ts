@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { validateCoupon } from "@/lib/coupons/validator";
 import {
-  buildMercadoPagoItems,
-  createMercadoPagoPreference,
+  buildMercadoPagoOrderItems,
+  createMercadoPagoOrder,
   isMercadoPagoConfigured,
 } from "@/lib/payments/mercadopago";
 import { calculateShipping } from "@/lib/shipping/calculator";
@@ -420,9 +420,9 @@ export async function POST(request: Request) {
     );
   }
 
-  // 9. Cria preferência no Mercado Pago Checkout Pro
+  // 9. Cria Order no Mercado Pago Checkout Pro (POST /v1/orders)
   try {
-    const mpItems = buildMercadoPagoItems({
+    const mpItems = buildMercadoPagoOrderItems({
       orderNumber: createdOrder.order_number,
       items: resolvedItems.map((item) => ({
         id: item.variantId,
@@ -438,36 +438,52 @@ export async function POST(request: Request) {
       totalCents,
     });
 
-    const preference = await createMercadoPagoPreference({
+    const mpOrder = await createMercadoPagoOrder({
       orderId: createdOrder.id,
       orderNumber: createdOrder.order_number,
-      accessToken: createdOrder.access_token,
-      idempotencyKey,
-      customerName: validation.data.customerName,
+      orderAccessToken: createdOrder.access_token,
       customerEmail: validation.data.customerEmail,
-      customerCpf: validation.data.customerCpf,
+      totalCents,
       items: mpItems,
     });
 
-    await supabase
+    const { error: orderUpdateError } = await supabase
       .from("orders")
       .update({
-        payment_preference_id: preference.preferenceId,
-        payment_checkout_url: preference.checkoutUrl,
+        mp_order_id: mpOrder.orderId,
+        payment_external_id: mpOrder.orderId,
+        payment_checkout_url: mpOrder.checkoutUrl,
       })
       .eq("id", createdOrder.id);
+
+    if (
+      orderUpdateError &&
+      (orderUpdateError.code === "PGRST204" || orderUpdateError.code === "42703")
+    ) {
+      // Fallback caso a migration 005_mp_orders_support.sql ainda não tenha sido aplicada
+      await supabase
+        .from("orders")
+        .update({
+          payment_external_id: mpOrder.orderId,
+          payment_checkout_url: mpOrder.checkoutUrl,
+        })
+        .eq("id", createdOrder.id);
+    }
 
     return NextResponse.json(
       {
         orderNumber: createdOrder.order_number,
         accessToken: createdOrder.access_token,
-        checkoutUrl: preference.checkoutUrl,
+        checkoutUrl: mpOrder.checkoutUrl,
         orderUrl: buildOrderUrl(createdOrder.order_number, createdOrder.access_token),
       },
       { status: 201 },
     );
   } catch (err) {
-    console.error("[checkout] Erro ao criar preferência no Mercado Pago:", err);
+    console.error("[checkout] Erro ao criar Order no Mercado Pago:", {
+      orderNumber: createdOrder.order_number,
+      error: err instanceof Error ? err.message : "erro desconhecido",
+    });
 
     await supabase
       .from("orders")
