@@ -7,7 +7,7 @@
         "build": "next build",
         "start": "next start",
         "typecheck": "tsc --noEmit",
-        "test": "node --test src/lib/payments/__tests__/mercadopago-orders.test.ts",
+        "test": "node --test src/lib/payments/__tests__/mercadopago-orders.test.ts src/lib/shipping/__tests__/melhor-envio.test.ts",
         "cf:build": "opennextjs-cloudflare build",
         "cf:preview": "opennextjs-cloudflare preview",
         "cf:deploy": "opennextjs-cloudflare deploy"

@@ -4,6 +4,14 @@ import { createSupabaseAdminClient, logSupabaseAdminError } from "@/lib/supabase
 import { isValidUUID } from "@/lib/validation/checkout";
 import type { ShippingRuleRow, StoreSettingsRow } from "@/types/database";
 import type { ShippingItemInput, ShippingOption } from "@/types/shipping";
+import {
+  buildMelhorEnvioCalculatePayload,
+  buildMelhorEnvioUserAgent,
+  parseMelhorEnvioResponse,
+  readMelhorEnvioEnv,
+  type MelhorEnvioCalculatePayload,
+  type MelhorEnvioEnvConfig,
+} from "./melhor-envio";
 
 export interface ShippingCalculationSuccess {
   ok: true;
@@ -45,28 +53,8 @@ interface VariantWithProduct {
     | null;
 }
 
-interface MelhorEnvioRawQuote {
-  id?: number | string;
-  name?: string;
-  price?: string | number;
-  custom_price?: string | number;
-  delivery_time?: number | string;
-  custom_delivery_time?: number | string;
-  error?: string;
-  company?: {
-    id?: number;
-    name?: string;
-  };
-}
-
-const MIN_WEIGHT_GRAMS = 100;
-const FALLBACK_UNIT_WEIGHT_GRAMS = 300;
-const MIN_LENGTH_CM = 16;
-const MIN_WIDTH_CM = 11;
-const MIN_HEIGHT_CM = 2;
-const FALLBACK_HEIGHT_CM = 6;
-const MAX_DIMENSION_CM = 100;
-const MELHOR_ENVIO_TIMEOUT_MS = 7000;
+const MELHOR_ENVIO_TIMEOUT_MS = 10000;
+const MAX_ERROR_BODY_LOG_LENGTH = 500;
 
 function unwrapSingle<T>(value: T | T[] | null | undefined): T | null {
   if (!value) return null;
@@ -121,76 +109,6 @@ function aggregateItems(rawItems: ShippingItemInput[]): Map<string, number> | nu
   return aggregated;
 }
 
-function buildConsolidatedPackage(
-  resolved: Array<{ variant: VariantWithProduct; quantity: number }>,
-): {
-  weightKg: number;
-  lengthCm: number;
-  widthCm: number;
-  heightCm: number;
-  subtotalCents: number;
-  warnings: string[];
-} {
-  const warnings: string[] = [];
-  let totalWeightGrams = 0;
-  let totalVolumeCm3 = 0;
-  let maxLength = 0;
-  let maxWidth = 0;
-  let maxHeight = 0;
-  let subtotalCents = 0;
-  let missingWeight = false;
-  let missingDimensions = false;
-
-  for (const { variant, quantity } of resolved) {
-    subtotalCents += variant.price_cents * quantity;
-
-    const unitWeight =
-      variant.weight_grams > 0 ? variant.weight_grams : FALLBACK_UNIT_WEIGHT_GRAMS;
-    if (variant.weight_grams <= 0) {
-      missingWeight = true;
-    }
-    totalWeightGrams += unitWeight * quantity;
-
-    const hasValidDims =
-      Number(variant.length_cm) > 0 &&
-      Number(variant.width_cm) > 0 &&
-      Number(variant.height_cm) > 0;
-    if (!hasValidDims) {
-      missingDimensions = true;
-    }
-
-    const l = Number(variant.length_cm) > 0 ? Number(variant.length_cm) : MIN_LENGTH_CM;
-    const w = Number(variant.width_cm) > 0 ? Number(variant.width_cm) : MIN_WIDTH_CM;
-    const h = Number(variant.height_cm) > 0 ? Number(variant.height_cm) : FALLBACK_HEIGHT_CM;
-
-    maxLength = Math.max(maxLength, l);
-    maxWidth = Math.max(maxWidth, w);
-    maxHeight = Math.max(maxHeight, h);
-    totalVolumeCm3 += l * w * h * quantity;
-  }
-
-  if (missingWeight) {
-    warnings.push("Algum item não possui peso cadastrado; utilizado peso mínimo de segurança.");
-  }
-  if (missingDimensions) {
-    warnings.push(
-      "Algum item não possui dimensões completas; utilizadas dimensões mínimas de segurança.",
-    );
-  }
-
-  const lengthCm = Math.max(MIN_LENGTH_CM, Math.min(MAX_DIMENSION_CM, Math.ceil(maxLength)));
-  const widthCm = Math.max(MIN_WIDTH_CM, Math.min(MAX_DIMENSION_CM, Math.ceil(maxWidth)));
-  const estimatedHeight = totalVolumeCm3 / (lengthCm * widthCm);
-  const heightCm = Math.max(
-    MIN_HEIGHT_CM,
-    Math.min(MAX_DIMENSION_CM, Math.ceil(Math.max(maxHeight, estimatedHeight))),
-  );
-  const safeWeightGrams = Math.max(MIN_WEIGHT_GRAMS, totalWeightGrams);
-  const weightKg = Number((safeWeightGrams / 1000).toFixed(3));
-
-  return { weightKg, lengthCm, widthCm, heightCm, subtotalCents, warnings };
-}
-
 function mapLocalRules(
   rules: ShippingRuleRow[],
   settings: StoreSettingsRow | null,
@@ -234,57 +152,48 @@ function mapLocalRules(
 }
 
 async function fetchMelhorEnvioOptions(params: {
-  originCep: string;
-  destinationCep: string;
-  weightKg: number;
-  lengthCm: number;
-  widthCm: number;
-  heightCm: number;
-  insuranceValueReais: number;
+  routeName: string;
+  envConfig: MelhorEnvioEnvConfig;
+  payload: MelhorEnvioCalculatePayload;
   productionDays: number;
   correiosOnly: boolean;
   contactEmail: string | null;
 }): Promise<{ options: ShippingOption[]; warning?: string }> {
-  const token = process.env.MELHOR_ENVIO_TOKEN?.trim();
+  const { token, isSandbox, baseUrl, userAgentOverride } = params.envConfig;
   if (!token) {
     return { options: [] };
   }
 
-  const isSandbox = process.env.MELHOR_ENVIO_SANDBOX !== "false";
-  const baseUrl = isSandbox
-    ? "https://sandbox.melhorenvio.com.br"
-    : "https://melhorenvio.com.br";
-  const userAgentEmail = params.contactEmail?.trim() || "contato@aromaseu.com.br";
+  const endpoint = `${baseUrl}/api/v2/me/shipment/calculate`;
+  const userAgent = buildMelhorEnvioUserAgent(userAgentOverride, params.contactEmail);
 
   try {
-    const response = await fetch(`${baseUrl}/api/v2/me/shipment/calculate`, {
+    const response = await fetch(endpoint, {
       method: "POST",
       headers: {
         Accept: "application/json",
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
-        "User-Agent": `Aroma Seu (${userAgentEmail})`,
+        "User-Agent": userAgent,
       },
-      body: JSON.stringify({
-        from: { postal_code: params.originCep },
-        to: { postal_code: params.destinationCep },
-        package: {
-          height: params.heightCm,
-          width: params.widthCm,
-          length: params.lengthCm,
-          weight: params.weightKg,
-        },
-        options: {
-          insurance_value: params.insuranceValueReais,
-          receipt: false,
-          own_hand: false,
-        },
-      }),
+      body: JSON.stringify(params.payload),
       signal: AbortSignal.timeout(MELHOR_ENVIO_TIMEOUT_MS),
       cache: "no-store",
     });
 
     if (!response.ok) {
+      const rawErrorBody = await response.text().catch(() => "");
+      console.error("[shipping:melhor-envio] http_error", {
+        route: params.routeName,
+        status: response.status,
+        statusText: response.statusText,
+        endpoint,
+        isSandbox,
+        originCep: params.payload.from.postal_code,
+        destinationCep: params.payload.to.postal_code,
+        productCount: params.payload.products.length,
+        responseSnippet: rawErrorBody.slice(0, MAX_ERROR_BODY_LOG_LENGTH),
+      });
       return {
         options: [],
         warning: "Não foi possível consultar transportadoras externas no momento.",
@@ -292,55 +201,38 @@ async function fetchMelhorEnvioOptions(params: {
     }
 
     const rawData: unknown = await response.json();
-    const quotes: MelhorEnvioRawQuote[] = Array.isArray(rawData)
-      ? rawData
-      : rawData && typeof rawData === "object"
-        ? [rawData as MelhorEnvioRawQuote]
-        : [];
+    const parsed = parseMelhorEnvioResponse(rawData, {
+      productionDays: params.productionDays,
+      correiosOnly: params.correiosOnly,
+    });
 
-    const options: ShippingOption[] = [];
-
-    for (const quote of quotes) {
-      if (!quote || quote.error) continue;
-
-      const rawPrice = quote.custom_price ?? quote.price;
-      const numericPrice = typeof rawPrice === "number" ? rawPrice : Number.parseFloat(String(rawPrice ?? ""));
-      if (!Number.isFinite(numericPrice) || numericPrice < 0) continue;
-
-      const companyName = quote.company?.name?.trim() || "Transportadora";
-      if (params.correiosOnly && !companyName.toLowerCase().includes("correios")) {
-        continue;
-      }
-
-      const serviceName = quote.name?.trim() || "Envio";
-      const displayName = serviceName.toLowerCase().includes(companyName.toLowerCase())
-        ? serviceName
-        : `${companyName} — ${serviceName}`;
-
-      const rawDays = quote.custom_delivery_time ?? quote.delivery_time ?? 0;
-      const carrierDays = Math.max(0, Math.round(Number(rawDays) || 0));
-      const serviceId = String(quote.id ?? `${companyName}-${serviceName}`)
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, "-");
-
-      options.push({
-        id: `melhor_envio:${serviceId}`,
-        name: displayName,
-        carrier: companyName,
-        ruleType: "melhor_envio",
-        priceCents: Math.round(numericPrice * 100),
-        carrierDays,
-        productionDays: params.productionDays,
-        totalDays: params.productionDays + carrierDays,
-        requiresAddress: true,
-        description: null,
+    if (parsed.erroredServices.length > 0 || parsed.options.length === 0) {
+      console.warn("[shipping:melhor-envio] quote_diagnostics", {
+        route: params.routeName,
+        isSandbox,
+        originCep: params.payload.from.postal_code,
+        destinationCep: params.payload.to.postal_code,
+        correiosOnly: params.correiosOnly,
+        totalQuotes: parsed.totalQuotes,
+        validOptionsCount: parsed.options.length,
+        invalidPriceCount: parsed.invalidPriceCount,
+        filteredOutByCorreiosOnly: parsed.filteredOutByCorreiosOnly,
+        erroredServices: parsed.erroredServices,
       });
     }
 
-    options.sort((a, b) => a.priceCents - b.priceCents || a.totalDays - b.totalDays);
-    return { options };
-  } catch {
+    return { options: parsed.options };
+  } catch (error) {
+    const err = error instanceof Error ? error : new Error(String(error));
+    console.error("[shipping:melhor-envio] request_failed", {
+      route: params.routeName,
+      endpoint,
+      isSandbox,
+      originCep: params.payload.from.postal_code,
+      destinationCep: params.payload.to.postal_code,
+      errorName: err.name,
+      errorMessage: err.message,
+    });
     return {
       options: [],
       warning: "Tempo limite excedido ao consultar transportadoras externas.",
@@ -459,30 +351,39 @@ export async function calculateShipping(input: {
     ...resolved.map((r) => r.productionDays),
   );
 
-  const pkg = buildConsolidatedPackage(resolved);
-  const warnings = [...pkg.warnings];
+  const originCepDigits = normalizeCepDigits(settings?.origin_cep);
+  const melhorEnvioPayload = buildMelhorEnvioCalculatePayload({
+    originCep: originCepDigits,
+    destinationCep: cepDigits,
+    items: resolved.map(({ variant, quantity }) => ({
+      id: variant.id,
+      priceCents: variant.price_cents,
+      weightGrams: variant.weight_grams,
+      lengthCm: Number(variant.length_cm),
+      widthCm: Number(variant.width_cm),
+      heightCm: Number(variant.height_cm),
+      quantity,
+    })),
+  });
+  const warnings = [...melhorEnvioPayload.warnings];
 
   const localOptions = mapLocalRules(rules, settings, cepDigits, productionDays);
 
-  const carrierEnabled = Boolean(
-    settings?.carrier_melhor_envio_enabled || settings?.carrier_correios_enabled,
-  );
-  const originCepDigits = normalizeCepDigits(settings?.origin_cep);
-  const hasMelhorEnvioToken = Boolean(process.env.MELHOR_ENVIO_TOKEN?.trim());
+  const carrierMelhorEnvioEnabled = Boolean(settings?.carrier_melhor_envio_enabled);
+  const carrierCorreiosEnabled = Boolean(settings?.carrier_correios_enabled);
+  const carrierEnabled = carrierMelhorEnvioEnabled || carrierCorreiosEnabled;
+  const melhorEnvioEnv = readMelhorEnvioEnv();
+  const hasMelhorEnvioToken = Boolean(melhorEnvioEnv.token);
+  const hasValidOriginCep = originCepDigits.length === 8;
 
   let externalOptions: ShippingOption[] = [];
-  if (carrierEnabled && hasMelhorEnvioToken && originCepDigits.length === 8) {
-    const correiosOnly =
-      Boolean(settings?.carrier_correios_enabled) && !settings?.carrier_melhor_envio_enabled;
+  if (carrierEnabled && hasMelhorEnvioToken && hasValidOriginCep) {
+    const correiosOnly = carrierCorreiosEnabled && !carrierMelhorEnvioEnabled;
 
     const quote = await fetchMelhorEnvioOptions({
-      originCep: originCepDigits,
-      destinationCep: cepDigits,
-      weightKg: pkg.weightKg,
-      lengthCm: pkg.lengthCm,
-      widthCm: pkg.widthCm,
-      heightCm: pkg.heightCm,
-      insuranceValueReais: Number((pkg.subtotalCents / 100).toFixed(2)),
+      routeName,
+      envConfig: melhorEnvioEnv,
+      payload: melhorEnvioPayload.payload,
       productionDays,
       correiosOnly,
       contactEmail: settings?.contact_email ?? null,
@@ -492,6 +393,28 @@ export async function calculateShipping(input: {
     if (quote.warning) {
       warnings.push(quote.warning);
     }
+  } else {
+    const skipReasons: string[] = [];
+    if (!carrierEnabled) {
+      skipReasons.push("carrier_disabled_in_store_settings");
+    }
+    if (!hasMelhorEnvioToken) {
+      skipReasons.push("missing_melhor_envio_token");
+    }
+    if (!hasValidOriginCep) {
+      skipReasons.push("invalid_or_missing_origin_cep");
+    }
+
+    console.warn("[shipping:melhor-envio] skipped", {
+      route: routeName,
+      reasons: skipReasons,
+      carrierMelhorEnvioEnabled,
+      carrierCorreiosEnabled,
+      hasToken: hasMelhorEnvioToken,
+      hasValidOriginCep,
+      originCepLength: originCepDigits.length,
+      isSandbox: melhorEnvioEnv.isSandbox,
+    });
   }
 
   const options = [...localOptions, ...externalOptions];

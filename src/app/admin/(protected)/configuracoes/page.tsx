@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { requireAdmin } from "@/lib/auth/admin";
+import { readMelhorEnvioEnv } from "@/lib/shipping/melhor-envio";
 import { requireSupabaseAdminClient } from "@/lib/supabase/admin";
 import {
   StoreSettingsForm,
@@ -66,7 +67,7 @@ export default async function AdminConfiguracoesPage() {
       key: "melhor_envio",
       name: "Melhor Envio",
       description: "Cotação externa de transportadoras",
-      configured: Boolean(process.env.MELHOR_ENVIO_TOKEN?.trim()),
+      configured: Boolean(readMelhorEnvioEnv().token),
     },
     {
       key: "resend",
